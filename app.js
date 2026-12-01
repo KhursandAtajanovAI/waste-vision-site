@@ -14,8 +14,11 @@ async function init() {
     ort.env.wasm.wasmPaths = new URL('ort/', location.href).href;
     ort.env.wasm.numThreads = 1;   // GitHub Pages без cross-origin isolation
     const opt = { executionProviders: ['wasm'] };
-    [cls, det] = await Promise.all([ort.InferenceSession.create(CLS.url, opt).catch(() => null), ort.InferenceSession.create(DET.url, opt)]);
-    $('status').textContent = 'Готово. Выберите режим.';
+    cls = await ort.InferenceSession.create(CLS.url, opt).catch(() => null);
+    if (cls) $('status').textContent = 'Готово. Выберите режим.';
+    // детектор (живая камера и подсказка про несколько предметов) грузим после, его сбой не мешает фото
+    ort.InferenceSession.create(DET.url, opt).then((d) => { det = d; if (!cls) $('status').textContent = 'Готово. Выберите режим.'; })
+      .catch((e) => { if (!cls) $('status').textContent = 'Не удалось загрузить модель: ' + e.message; });
   } catch (e) { $('status').textContent = 'Не удалось загрузить модель: ' + e.message; }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
@@ -93,34 +96,48 @@ function show(matScore, ms, thr, note) {
 async function analyze(src, w, h, photo) {
   if (busy) return null; busy = true;
   try {
-    const t0 = performance.now(); let r = null, note = '';
-    if (photo && cls) {              // фото: главный — классификатор, детектор подсказывает про несколько предметов
+    const t0 = performance.now();
+    if (photo && cls) {              // фото: главный — классификатор
       const ms = await classify(src, w, h);
-      r = await detect(src, w, h);
-      const many = new Set(r.boxes.filter(b => b.s >= 0.5).map(b => mats.class_to_material[b.c]));
-      if (many.size > 1) note = 'на фото несколько предметов (' + [...many].map(m => mats.materials[m].label_ru).join(', ') + '), лучше снять по одному';
-      show(ms, Math.round(performance.now() - t0), CONFIDENT, note);
-    } else {                          // живая камера: быстрый детектор
-      r = await detect(src, w, h);
-      show(r.matScore, Math.round(performance.now() - t0), UNSURE, '');
+      show(ms, Math.round(performance.now() - t0), CONFIDENT, '');
+      let r = null;
+      if (det) try {                  // детектор — только подсказка про несколько предметов; сбой не страшен
+        r = await detect(src, w, h);
+        const many = new Set(r.boxes.filter(b => b.s >= 0.5).map(b => mats.class_to_material[b.c]));
+        if (many.size > 1) $('meta').textContent += ' · на фото несколько предметов (' + [...many].map(m => mats.materials[m].label_ru).join(', ') + '), лучше снять по одному';
+      } catch (e) { r = null; }
+      return r || { boxes: [] };
     }
+    if (!det) { $('status').textContent = 'Модель ещё загружается, подождите несколько секунд'; return null; }
+    const r = await detect(src, w, h);   // живая камера: быстрый детектор
+    show(r.matScore, Math.round(performance.now() - t0), UNSURE, '');
     return r;
   } catch (e) { $('status').textContent = 'Ошибка: ' + e.message; return null; }
   finally { busy = false; }
 }
 
 // ---- фото ----
+async function loadBitmap(f) {
+  try { return await createImageBitmap(f, { imageOrientation: 'from-image' }); } catch (e) {}
+  try { return await createImageBitmap(f); } catch (e) {}
+  const img = new Image(); img.src = URL.createObjectURL(f); await img.decode(); return img;   // запасной путь для старых браузеров
+}
 $('file').addEventListener('change', async (ev) => {
   const f = ev.target.files[0]; if (!f) return;
-  stopLive(); $('status').textContent = 'Распознаю…';
-  const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
-  const c = $('canvas'); c.style.display = ''; c.width = bmp.width; c.height = bmp.height; c.getContext('2d').drawImage(bmp, 0, 0);
-  $('stage').hidden = false;
-  const r = await analyze(bmp, bmp.width, bmp.height, true);
-  if (r) { const g = c.getContext('2d'); g.lineWidth = Math.max(3, bmp.width / 200); g.strokeStyle = '#0f766e'; g.fillStyle = '#0f766e';
-    g.font = `${Math.max(14, bmp.width / 30)}px sans-serif`;
-    for (const d of r.boxes.slice(0, 3)) { g.strokeRect(d.b[0], d.b[1], d.b[2]-d.b[0], d.b[3]-d.b[1]); g.fillText(mats.materials[mats.class_to_material[d.c]].label_ru, d.b[0] + 4, d.b[1] + 18); } }
-  $('status').textContent = ''; ev.target.value = '';
+  try {
+    stopLive(); $('status').textContent = 'Распознаю…';
+    const bmp = await loadBitmap(f), w = bmp.naturalWidth || bmp.width, h = bmp.naturalHeight || bmp.height;
+    // показываем уменьшенную копию (длинная сторона ≤ 1024) — экономит память телефона
+    const k = Math.min(1, 1024 / Math.max(w, h)), c = $('canvas');
+    c.style.display = ''; c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    $('stage').hidden = false;
+    const r = await analyze(c, c.width, c.height, true);
+    if (r && r.boxes.length) { const g = c.getContext('2d'); g.lineWidth = Math.max(3, c.width / 200); g.strokeStyle = '#0f766e'; g.fillStyle = '#0f766e';
+      g.font = `${Math.max(14, c.width / 30)}px sans-serif`;
+      for (const d of r.boxes.slice(0, 3)) { const b = d.b; g.strokeRect(b[0], b[1], b[2]-b[0], b[3]-b[1]); g.fillText(mats.materials[mats.class_to_material[d.c]].label_ru, b[0] + 4, b[1] + 18); } }
+    if ($('status').textContent === 'Распознаю…') $('status').textContent = '';
+  } catch (e) { $('status').textContent = 'Не удалось обработать фото: ' + e.message; }
+  ev.target.value = '';
 });
 
 // ---- живая камера ----
