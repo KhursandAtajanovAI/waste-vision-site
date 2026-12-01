@@ -1,0 +1,23 @@
+{
+  "$comment": "Класс модели -> материал. Показываем пользователю материал, а не 13 классов. Контейнер берётся из waste-rules.json (bins).",
+  "materials": {
+    "plastic":   {"label_ru": "Пластик",  "bin": "plastic"},
+    "paper":     {"label_ru": "Бумага",   "bin": "paper"},
+    "glass":     {"label_ru": "Стекло",   "bin": "glass"},
+    "metal":     {"label_ru": "Металл",   "bin": "metal"},
+    "organic":   {"label_ru": "Органика", "bin": "organic"},
+    "hazardous": {"label_ru": "Опасное",  "bin": "mixed", "special_handling": true,
+                  "hint_ru": "Не выбрасывайте в контейнер — сдайте в пункт приёма батареек и ламп"},
+    "other":     {"label_ru": "Прочее",   "bin": "mixed"}
+  },
+  "class_to_material": {
+    "pet_bottle": "plastic", "hard_plastic": "plastic", "film": "plastic",
+    "paper": "paper", "cardboard": "paper",
+    "glass": "glass",
+    "aluminum_can": "metal", "tin_can": "metal",
+    "organic": "organic",
+    "hazardous": "hazardous",
+    "tetra_pak": "other", "textile": "other", "other": "other",
+    "trash": "other", "metal": "metal", "plastic": "plastic"
+  }
+}

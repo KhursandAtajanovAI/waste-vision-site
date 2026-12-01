@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0F766E">
+<title>WasteVision — что это за отход?</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>WasteVision</h1>
+  <p class="lead">Сфотографируйте предмет — узнайте материал и в какой контейнер его нести.</p>
+
+  <label class="btn primary" for="file">📷 Сфотографировать</label>
+  <input id="file" type="file" accept="image/*" capture="environment" hidden>
+  <button id="liveBtn" class="btn secondary" type="button">🎥 Живая камера</button>
+
+  <div id="stage" hidden>
+    <video id="video" playsinline muted></video>
+    <canvas id="canvas"></canvas>
+  </div>
+  <p id="status" class="status">Загрузка модели…</p>
+
+  <section id="result" hidden>
+    <div id="main" class="card"></div>
+    <h2>Другие варианты</h2>
+    <ul id="top3"></ul>
+    <p id="meta" class="meta"></p>
+  </section>
+
+  <p class="privacy">🔒 Фото никуда не отправляются: распознавание работает прямо в вашем телефоне.</p>
+</main>
+<script src="ort/ort.wasm.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

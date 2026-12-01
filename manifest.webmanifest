@@ -1,0 +1,1 @@
+{"name":"WasteVision","short_name":"WasteVision","description":"Распознавание отходов по фото прямо в браузере","start_url":"./","scope":"./","display":"standalone","orientation":"portrait","background_color":"#F8FAFC","theme_color":"#0F766E","lang":"ru","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]}
