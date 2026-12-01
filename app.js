@@ -4,14 +4,17 @@ const $ = (id) => document.getElementById(id);
 const DET = { url: 'models/waste-yolo.onnx', size: 416,
   classes: ['pet_bottle','hard_plastic','film','paper','cardboard','tetra_pak','glass','aluminum_can','tin_can','organic','textile','hazardous','other'] };
 const UNSURE = 0.30;   // ниже этого порога материал считаем неуверенным
-let rules, mats, det, busy = false, liveTimer = null, stream = null;
+const CLS = { url: 'models/waste-cls.onnx', size: 224, classes: ['cardboard','glass','metal','paper','plastic','trash'] };
+const CONFIDENT = 0.50;   // классификатор: ниже 50% — «не уверен»
+let rules, mats, det, cls, busy = false, liveTimer = null, stream = null;
 
 async function init() {
   try {
     [rules, mats] = await Promise.all([fetch('waste-rules.json').then(r => r.json()), fetch('materials.json').then(r => r.json())]);
     ort.env.wasm.wasmPaths = new URL('ort/', location.href).href;
     ort.env.wasm.numThreads = 1;   // GitHub Pages без cross-origin isolation
-    det = await ort.InferenceSession.create(DET.url, { executionProviders: ['wasm'] });
+    const opt = { executionProviders: ['wasm'] };
+    [cls, det] = await Promise.all([ort.InferenceSession.create(CLS.url, opt).catch(() => null), ort.InferenceSession.create(DET.url, opt)]);
     $('status').textContent = 'Готово. Выберите режим.';
   } catch (e) { $('status').textContent = 'Не удалось загрузить модель: ' + e.message; }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -27,6 +30,20 @@ function toTensor(src, w, h) {
   const d = pg.getImageData(0, 0, S, S).data, n = S * S, f = new Float32Array(3 * n);
   for (let i = 0; i < n; i++) { f[i] = d[i*4]/255; f[n+i] = d[i*4+1]/255; f[2*n+i] = d[i*4+2]/255; }
   return { tensor: new ort.Tensor('float32', f, [1, 3, S, S]), r, px, py };
+}
+
+// ---- классификатор «фото целиком»: меньшая сторона -> 224, центральный кроп (как при проверке) ----
+const cprep = document.createElement('canvas'); cprep.width = cprep.height = CLS.size;
+const cg = cprep.getContext('2d', { willReadFrequently: true });
+async function classify(src, w, h) {
+  const S = CLS.size, k = S / Math.min(w, h), nw = w * k, nh = h * k;
+  cg.drawImage(src, (S - nw) / 2, (S - nh) / 2, nw, nh);
+  const d = cg.getImageData(0, 0, S, S).data, n = S * S, f = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) { f[i] = d[i*4]/255; f[n+i] = d[i*4+1]/255; f[2*n+i] = d[i*4+2]/255; }
+  const out = (await cls.run({ [cls.inputNames[0]]: new ort.Tensor('float32', f, [1, 3, S, S]) }))[cls.outputNames[0]].data;
+  const matScore = {};   // материал = сумма вероятностей его классов (картон + бумага -> бумага)
+  CLS.classes.forEach((c, i) => { const m = mats.class_to_material[c]; matScore[m] = (matScore[m] || 0) + out[i]; });
+  return matScore;
 }
 
 // ---- детектор: оценка материала = максимум оценок его классов по всем якорям ----
@@ -59,24 +76,36 @@ function iou(a, b) {
 }
 
 // ---- показ результата ----
-function show(matScore, ms) {
+function show(matScore, ms, thr, note) {
   const top = Object.entries(matScore).sort((x, y) => y[1] - x[1]).slice(0, 3);
   const [m, s] = top[0] || ['other', 0];
-  const info = mats.materials[m], bin = rules.bins[info.bin], unsure = s < UNSURE;
+  const info = mats.materials[m], bin = rules.bins[info.bin], unsure = s < thr;
   const card = $('main'); card.className = 'card' + (unsure ? ' unsure' : ''); card.style.borderLeftColor = unsure ? '' : bin.color;
   card.innerHTML = unsure
     ? `<div class="mat">Не уверен 🤔</div><div class="hint">Попробуйте снять ближе, при хорошем свете, один предмет. Лучшая догадка: ${info.label_ru} (${Math.round(s*100)}%).</div>`
     : `<div class="mat">${info.label_ru} · ${Math.round(s*100)}%</div><div class="bin">Контейнер: <b>${bin.label_ru}</b></div>` +
       (info.hint_ru ? `<div class="hint">⚠️ ${info.hint_ru}</div>` : '');
   $('top3').innerHTML = top.map(([k, v]) => `<li><span>${mats.materials[k].label_ru}</span><b>${Math.round(v*100)}%</b></li>`).join('');
-  $('meta').textContent = `Время распознавания: ${ms} мс`;
+  $('meta').textContent = `Время распознавания: ${ms} мс` + (note ? ' · ' + note : '');
   $('result').hidden = false;
 }
 
-async function analyze(src, w, h) {
+async function analyze(src, w, h, photo) {
   if (busy) return null; busy = true;
-  try { const t0 = performance.now(); const r = await detect(src, w, h); show(r.matScore, Math.round(performance.now() - t0)); return r; }
-  catch (e) { $('status').textContent = 'Ошибка: ' + e.message; return null; }
+  try {
+    const t0 = performance.now(); let r = null, note = '';
+    if (photo && cls) {              // фото: главный — классификатор, детектор подсказывает про несколько предметов
+      const ms = await classify(src, w, h);
+      r = await detect(src, w, h);
+      const many = new Set(r.boxes.filter(b => b.s >= 0.5).map(b => mats.class_to_material[b.c]));
+      if (many.size > 1) note = 'на фото несколько предметов (' + [...many].map(m => mats.materials[m].label_ru).join(', ') + '), лучше снять по одному';
+      show(ms, Math.round(performance.now() - t0), CONFIDENT, note);
+    } else {                          // живая камера: быстрый детектор
+      r = await detect(src, w, h);
+      show(r.matScore, Math.round(performance.now() - t0), UNSURE, '');
+    }
+    return r;
+  } catch (e) { $('status').textContent = 'Ошибка: ' + e.message; return null; }
   finally { busy = false; }
 }
 
@@ -87,7 +116,7 @@ $('file').addEventListener('change', async (ev) => {
   const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
   const c = $('canvas'); c.style.display = ''; c.width = bmp.width; c.height = bmp.height; c.getContext('2d').drawImage(bmp, 0, 0);
   $('stage').hidden = false;
-  const r = await analyze(bmp, bmp.width, bmp.height);
+  const r = await analyze(bmp, bmp.width, bmp.height, true);
   if (r) { const g = c.getContext('2d'); g.lineWidth = Math.max(3, bmp.width / 200); g.strokeStyle = '#0f766e'; g.fillStyle = '#0f766e';
     g.font = `${Math.max(14, bmp.width / 30)}px sans-serif`;
     for (const d of r.boxes.slice(0, 3)) { g.strokeRect(d.b[0], d.b[1], d.b[2]-d.b[0], d.b[3]-d.b[1]); g.fillText(mats.materials[mats.class_to_material[d.c]].label_ru, d.b[0] + 4, d.b[1] + 18); } }
